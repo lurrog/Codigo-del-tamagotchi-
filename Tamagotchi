@@ -1,0 +1,452 @@
+#include <LiquidCrystal.h>
+#include <Preferences.h>
+
+// ==========================================
+// LCD 16x2
+// ==========================================
+LiquidCrystal lcd(21, 22, 18, 19, 23, 5);
+
+// ==========================================
+// PINES
+// ==========================================
+const int LED_PIN = 2;
+
+const int BTN_COMIDA = 32;
+const int BTN_JUEGO = 33;
+const int BTN_DORMIR = 25;
+
+const int JOY_X = 34;
+const int JOY_Y = 35;
+const int JOY_SW = 26;
+
+const int BUZZER_PIN = 27;
+
+// ==========================================
+// BUZZER ESP32 CORE 2 Y 3
+// ==========================================
+#if __has_include(<esp_arduino_version.h>)
+#include <esp_arduino_version.h>
+#endif
+
+void iniciarBuzzer() {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(BUZZER_PIN, 2000, 8);
+#else
+  ledcSetup(0, 2000, 8);
+  ledcAttachPin(BUZZER_PIN, 0);
+#endif
+}
+
+void sonido(int frecuencia, int duracion) {
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWriteTone(BUZZER_PIN, frecuencia);
+  delay(duracion);
+  ledcWriteTone(BUZZER_PIN, 0);
+#else
+  ledcWriteTone(0, frecuencia);
+  delay(duracion);
+  ledcWriteTone(0, 0);
+#endif
+}
+
+// ==========================================
+// MEMORIA
+// ==========================================
+Preferences memoria;
+
+// ==========================================
+// NECESIDADES
+// ==========================================
+int comida = 80;
+int felicidad = 90;
+int energia = 100;
+
+unsigned long relojComida;
+unsigned long relojFelicidad;
+unsigned long relojEnergia;
+
+const unsigned long intervaloComida = 30000;
+const unsigned long intervaloFelicidad = 45000;
+const unsigned long intervaloEnergia = 60000;
+
+// ==========================================
+// MENU
+// ==========================================
+const char* opciones[] = {
+  "ALIMENTAR",
+  "JUGAR",
+  "DORMIR"
+};
+
+int opcionActual = 0;
+
+// ==========================================
+// CALIBRACION DEL JOYSTICK
+// ==========================================
+int centroY = 2048;
+
+const int zonaMuerta = 450;
+const int umbralMovimiento = 850;
+
+bool joystickDisponible = true;
+
+// ==========================================
+// CONTROL DE BOTONES
+// ==========================================
+struct Boton {
+  int pin;
+  bool lecturaAnterior;
+  bool estadoEstable;
+  unsigned long ultimoCambio;
+};
+
+Boton botonMenu = {JOY_SW, HIGH, HIGH, 0};
+Boton botonComida = {BTN_COMIDA, HIGH, HIGH, 0};
+Boton botonJuego = {BTN_JUEGO, HIGH, HIGH, 0};
+Boton botonDormir = {BTN_DORMIR, HIGH, HIGH, 0};
+
+const unsigned long antirebote = 40;
+
+// ==========================================
+// PROTOTIPOS
+// ==========================================
+void mostrarPantalla();
+void alimentar();
+void jugar();
+void dormir();
+void actualizarNecesidades();
+void guardarDatos();
+void limitarValores();
+bool pulsacionNueva(Boton &b);
+
+// ==========================================
+// LECTURA DE BOTONES
+// ==========================================
+bool pulsacionNueva(Boton &b) {
+  bool lectura = digitalRead(b.pin);
+  unsigned long ahora = millis();
+
+  if (lectura != b.lecturaAnterior) {
+    b.lecturaAnterior = lectura;
+    b.ultimoCambio = ahora;
+  }
+
+  if (ahora - b.ultimoCambio >= antirebote) {
+    if (lectura != b.estadoEstable) {
+      b.estadoEstable = lectura;
+
+      if (b.estadoEstable == LOW) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+// ==========================================
+// CALIBRACION
+// ==========================================
+void calibrarJoystick() {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("CALIBRANDO...");
+  lcd.setCursor(0, 1);
+  lcd.print("NO TOCAR JOY");
+
+  long suma = 0;
+
+  for (int i = 0; i < 32; i++) {
+    suma += analogRead(JOY_Y);
+    delay(10);
+  }
+
+  centroY = suma / 32;
+
+  Serial.print("Centro joystick Y: ");
+  Serial.println(centroY);
+
+  delay(500);
+}
+
+// ==========================================
+// MEMORIA
+// ==========================================
+void guardarDatos() {
+  memoria.putInt("comida", comida);
+  memoria.putInt("felicidad", felicidad);
+  memoria.putInt("energia", energia);
+}
+
+void limitarValores() {
+  comida = constrain(comida, 0, 100);
+  felicidad = constrain(felicidad, 0, 100);
+  energia = constrain(energia, 0, 100);
+}
+
+// ==========================================
+// PANTALLA
+// ==========================================
+void mostrarPantalla() {
+  char linea[17];
+
+  snprintf(linea, sizeof(linea),
+           "C%03d F%03d E%03d",
+           comida, felicidad, energia);
+
+  lcd.setCursor(0, 0);
+  lcd.print(linea);
+
+  lcd.setCursor(0, 1);
+  lcd.print("                ");
+
+  lcd.setCursor(0, 1);
+  lcd.print("> ");
+  lcd.print(opciones[opcionActual]);
+}
+
+// ==========================================
+// ALIMENTAR
+// ==========================================
+void alimentar() {
+  comida += 20;
+  limitarValores();
+  guardarDatos();
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("ALIMENTANDO...");
+  lcd.setCursor(0, 1);
+  lcd.print("QUE RICO!");
+
+  digitalWrite(LED_PIN, HIGH);
+  sonido(1500, 150);
+  digitalWrite(LED_PIN, LOW);
+
+  delay(800);
+  mostrarPantalla();
+}
+
+// ==========================================
+// JUGAR
+// ==========================================
+void jugar() {
+  lcd.clear();
+
+  if (energia >= 10) {
+    felicidad += 20;
+    energia -= 10;
+
+    lcd.setCursor(0, 0);
+    lcd.print("JUGANDO...");
+    lcd.setCursor(0, 1);
+    lcd.print("QUE DIVERSION!");
+
+    sonido(2000, 150);
+  } else {
+    lcd.setCursor(0, 0);
+    lcd.print("SIN ENERGIA");
+    sonido(400, 200);
+  }
+
+  limitarValores();
+  guardarDatos();
+
+  delay(800);
+  mostrarPantalla();
+}
+
+// ==========================================
+// DORMIR
+// ==========================================
+void dormir() {
+  energia += 25;
+  limitarValores();
+  guardarDatos();
+
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("DURMIENDO...");
+  lcd.setCursor(0, 1);
+  lcd.print("BUENAS NOCHES");
+
+  sonido(700, 150);
+
+  delay(800);
+  mostrarPantalla();
+}
+
+// ==========================================
+// EJECUTAR OPCION
+// ==========================================
+void ejecutarOpcion() {
+  if (opcionActual == 0) {
+    alimentar();
+  }
+  else if (opcionActual == 1) {
+    jugar();
+  }
+  else if (opcionActual == 2) {
+    dormir();
+  }
+}
+
+// ==========================================
+// NECESIDADES AUTOMATICAS
+// ==========================================
+void actualizarNecesidades() {
+  unsigned long ahora = millis();
+  bool cambio = false;
+
+  if (ahora - relojComida >= intervaloComida) {
+    relojComida = ahora;
+    if (comida > 0) comida--;
+    cambio = true;
+  }
+
+  if (ahora - relojFelicidad >= intervaloFelicidad) {
+    relojFelicidad = ahora;
+    if (felicidad > 0) felicidad--;
+    cambio = true;
+  }
+
+  if (ahora - relojEnergia >= intervaloEnergia) {
+    relojEnergia = ahora;
+    if (energia > 0) energia--;
+    cambio = true;
+  }
+
+  if (cambio) {
+    limitarValores();
+    guardarDatos();
+    mostrarPantalla();
+  }
+}
+
+// ==========================================
+// CONFIGURACION
+// ==========================================
+void setup() {
+  Serial.begin(115200);
+
+  lcd.begin(16, 2);
+
+  pinMode(LED_PIN, OUTPUT);
+
+  pinMode(BTN_COMIDA, INPUT_PULLUP);
+  pinMode(BTN_JUEGO, INPUT_PULLUP);
+  pinMode(BTN_DORMIR, INPUT_PULLUP);
+
+  pinMode(JOY_SW, INPUT_PULLUP);
+
+  pinMode(JOY_X, INPUT);
+  pinMode(JOY_Y, INPUT);
+
+  analogReadResolution(12);
+
+  iniciarBuzzer();
+
+  memoria.begin("tamagotchi", false);
+
+  comida = memoria.getInt("comida", 80);
+  felicidad = memoria.getInt("felicidad", 90);
+  energia = memoria.getInt("energia", 100);
+
+  limitarValores();
+
+  calibrarJoystick();
+
+  unsigned long ahora = millis();
+
+  relojComida = ahora;
+  relojFelicidad = ahora;
+  relojEnergia = ahora;
+
+  mostrarPantalla();
+
+  sonido(1200, 150);
+}
+
+// ==========================================
+// BUCLE PRINCIPAL
+// ==========================================
+void loop() {
+  unsigned long ahora = millis();
+
+  actualizarNecesidades();
+
+  // ----------------------------------------
+  // MOVIMIENTO DEL JOYSTICK
+  // ----------------------------------------
+  int lecturaY = analogRead(JOY_Y);
+
+  int diferencia = lecturaY - centroY;
+
+  // Regresar al centro para habilitar
+  // el siguiente movimiento
+  if (abs(diferencia) < zonaMuerta) {
+    joystickDisponible = true;
+  }
+
+  // Un movimiento por cada desplazamiento
+  if (joystickDisponible) {
+
+    // ARRIBA
+    if (diferencia < -umbralMovimiento) {
+      opcionActual--;
+
+      if (opcionActual < 0) {
+        opcionActual = 2;
+      }
+
+      joystickDisponible = false;
+
+      sonido(1000, 40);
+      mostrarPantalla();
+    }
+
+    // ABAJO
+    else if (diferencia > umbralMovimiento) {
+      opcionActual++;
+
+      if (opcionActual > 2) {
+        opcionActual = 0;
+      }
+
+      joystickDisponible = false;
+
+      sonido(1000, 40);
+      mostrarPantalla();
+    }
+  }
+
+  // ----------------------------------------
+  // CLIC CENTRAL DEL JOYSTICK
+  // ----------------------------------------
+  if (pulsacionNueva(botonMenu)) {
+    ejecutarOpcion();
+  }
+
+  // ----------------------------------------
+  // BOTON FISICO COMIDA
+  // ----------------------------------------
+  if (pulsacionNueva(botonComida)) {
+    alimentar();
+  }
+
+  // ----------------------------------------
+  // BOTON FISICO JUEGO
+  // ----------------------------------------
+  if (pulsacionNueva(botonJuego)) {
+    jugar();
+  }
+
+  // ----------------------------------------
+  // BOTON FISICO DORMIR
+  // ----------------------------------------
+  if (pulsacionNueva(botonDormir)) {
+    dormir();
+  }
+
+  delay(10);
+}
